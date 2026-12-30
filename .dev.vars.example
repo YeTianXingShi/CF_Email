@@ -1,0 +1,5 @@
+# Local development secrets for `wrangler dev` (copy to .dev.vars and fill in)
+ADMIN_PASSWORD=change-me-web-password
+API_TOKEN=change-me-api-token
+TG_BOT_TOKEN=123456:your-telegram-bot-token
+TG_CHAT_ID=7456905752

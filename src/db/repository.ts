@@ -5,11 +5,15 @@ import type {
   MailMessage,
   MailSummary,
   MailboxSummary,
-  RuleAction,
-  RuleMatchField,
-  RuleMatchType,
   TelegramRule,
 } from "../types";
+
+export class DuplicatePrefixError extends Error {
+  constructor(prefix: string) {
+    super(`Rule with prefix "${prefix}" already exists`);
+    this.name = "DuplicatePrefixError";
+  }
+}
 
 export const DEFAULT_TG_TEMPLATE = [
   "{{otp_block}}<b>📬 新邮件</b>",
@@ -42,13 +46,9 @@ interface MessageRow {
 
 interface RuleRow {
   id: string;
-  name: string;
-  action: RuleAction;
-  match_field: RuleMatchField;
-  match_type: RuleMatchType;
-  pattern: string;
-  template: string | null;
-  priority: number;
+  prefix: string;
+  chat_id: string;
+  remark: string;
   enabled: number;
   created_at: number;
   updated_at: number;
@@ -103,13 +103,9 @@ function mapSummaryRow(row: MessageRow): MailSummary {
 function mapRuleRow(row: RuleRow): TelegramRule {
   return {
     id: row.id,
-    name: row.name,
-    action: row.action,
-    matchField: row.match_field,
-    matchType: row.match_type,
-    pattern: row.pattern,
-    template: row.template,
-    priority: row.priority,
+    prefix: row.prefix,
+    chatId: row.chat_id,
+    remark: row.remark,
     enabled: row.enabled === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -344,7 +340,6 @@ export async function getSettings(
   const parsedDays = Number.parseInt(map.get("retention_days") || "", 10);
   return {
     tgEnabled: map.get("tg_enabled") !== "false",
-    tgDefaultAction: map.get("tg_default_action") === "mute" ? "mute" : "allow",
     tgTemplate: map.get("tg_template") || DEFAULT_TG_TEMPLATE,
     retentionDays:
       Number.isFinite(parsedDays) && parsedDays >= 1 && parsedDays <= 365
@@ -363,9 +358,6 @@ export async function updateSettings(
 
   if (typeof patch.tgEnabled === "boolean") {
     entries.push(["tg_enabled", patch.tgEnabled ? "true" : "false"]);
-  }
-  if (patch.tgDefaultAction === "allow" || patch.tgDefaultAction === "mute") {
-    entries.push(["tg_default_action", patch.tgDefaultAction]);
   }
   if (typeof patch.tgTemplate === "string") {
     entries.push(["tg_template", patch.tgTemplate.trim() || DEFAULT_TG_TEMPLATE]);
@@ -386,21 +378,22 @@ export async function updateSettings(
   return getSettings(db, defaultRetentionDays);
 }
 
+function isUniqueConstraintError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return message.includes("UNIQUE constraint failed");
+}
+
 export async function listTelegramRules(db: D1Database): Promise<TelegramRule[]> {
   const rows = await db
-    .prepare("SELECT * FROM tg_rules ORDER BY priority ASC, created_at ASC")
+    .prepare("SELECT * FROM tg_rules ORDER BY LENGTH(prefix) DESC, created_at ASC")
     .all<RuleRow>();
   return (rows.results || []).map(mapRuleRow);
 }
 
 export interface CreateRuleInput {
-  name: string;
-  action: RuleAction;
-  matchField: RuleMatchField;
-  matchType: RuleMatchType;
-  pattern: string;
-  template?: string | null;
-  priority?: number;
+  prefix: string;
+  chatId: string;
+  remark?: string;
   enabled?: boolean;
 }
 
@@ -409,41 +402,40 @@ export async function createTelegramRule(
   input: CreateRuleInput
 ): Promise<TelegramRule> {
   const now = Date.now();
+  const prefix = input.prefix.trim().toLowerCase();
   const rule: TelegramRule = {
     id: crypto.randomUUID(),
-    name: input.name.trim(),
-    action: input.action,
-    matchField: input.matchField,
-    matchType: input.matchType,
-    pattern: input.pattern.trim(),
-    template: input.template?.trim() ? input.template.trim() : null,
-    priority: Number.isFinite(input.priority) ? Number(input.priority) : 100,
+    prefix,
+    chatId: input.chatId.trim(),
+    remark: (input.remark || "").trim(),
     enabled: input.enabled !== false,
     createdAt: now,
     updatedAt: now,
   };
 
-  await db
-    .prepare(
-      `INSERT INTO tg_rules (
-        id, name, action, match_field, match_type, pattern, template,
-        priority, enabled, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .bind(
-      rule.id,
-      rule.name,
-      rule.action,
-      rule.matchField,
-      rule.matchType,
-      rule.pattern,
-      rule.template,
-      rule.priority,
-      rule.enabled ? 1 : 0,
-      rule.createdAt,
-      rule.updatedAt
-    )
-    .run();
+  try {
+    await db
+      .prepare(
+        `INSERT INTO tg_rules (
+          id, prefix, chat_id, remark, enabled, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        rule.id,
+        rule.prefix,
+        rule.chatId,
+        rule.remark,
+        rule.enabled ? 1 : 0,
+        rule.createdAt,
+        rule.updatedAt
+      )
+      .run();
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      throw new DuplicatePrefixError(prefix);
+    }
+    throw err;
+  }
 
   return rule;
 }
@@ -458,43 +450,35 @@ export async function updateTelegramRule(
 
   const updated: TelegramRule = {
     ...mapRuleRow(existing),
-    name: patch.name !== undefined ? patch.name.trim() : existing.name,
-    action: patch.action ?? existing.action,
-    matchField: patch.matchField ?? existing.match_field,
-    matchType: patch.matchType ?? existing.match_type,
-    pattern: patch.pattern !== undefined ? patch.pattern.trim() : existing.pattern,
-    template:
-      patch.template !== undefined
-        ? patch.template?.trim() || null
-        : existing.template,
-    priority:
-      patch.priority !== undefined && Number.isFinite(patch.priority)
-        ? Number(patch.priority)
-        : existing.priority,
+    prefix: patch.prefix !== undefined ? patch.prefix.trim().toLowerCase() : existing.prefix,
+    chatId: patch.chatId !== undefined ? patch.chatId.trim() : existing.chat_id,
+    remark: patch.remark !== undefined ? patch.remark.trim() : existing.remark,
     enabled: patch.enabled !== undefined ? patch.enabled : existing.enabled === 1,
     updatedAt: Date.now(),
   };
 
-  await db
-    .prepare(
-      `UPDATE tg_rules
-       SET name = ?, action = ?, match_field = ?, match_type = ?, pattern = ?,
-           template = ?, priority = ?, enabled = ?, updated_at = ?
-       WHERE id = ?`
-    )
-    .bind(
-      updated.name,
-      updated.action,
-      updated.matchField,
-      updated.matchType,
-      updated.pattern,
-      updated.template,
-      updated.priority,
-      updated.enabled ? 1 : 0,
-      updated.updatedAt,
-      id
-    )
-    .run();
+  try {
+    await db
+      .prepare(
+        `UPDATE tg_rules
+         SET prefix = ?, chat_id = ?, remark = ?, enabled = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .bind(
+        updated.prefix,
+        updated.chatId,
+        updated.remark,
+        updated.enabled ? 1 : 0,
+        updated.updatedAt,
+        id
+      )
+      .run();
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      throw new DuplicatePrefixError(updated.prefix);
+    }
+    throw err;
+  }
 
   return updated;
 }

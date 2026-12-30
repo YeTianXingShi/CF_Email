@@ -4,6 +4,7 @@ export interface Env {
   EMAIL_DOMAIN: string;
   APP_URL: string;
   TG_CHAT_ID?: string;
+  TG_WEBHOOK_SECRET?: string;
   DEFAULT_RETENTION_DAYS?: string;
   API_TOKEN?: string;
   TG_BOT_TOKEN?: string;
@@ -62,19 +63,11 @@ export interface MailboxSummary {
   latestSubject: string;
 }
 
-export type RuleAction = "allow" | "mute";
-export type RuleMatchField = "recipient" | "sender" | "subject" | "body" | "any";
-export type RuleMatchType = "exact" | "contains" | "suffix" | "regex";
-
 export interface TelegramRule {
   id: string;
-  name: string;
-  action: RuleAction;
-  matchField: RuleMatchField;
-  matchType: RuleMatchType;
-  pattern: string;
-  template: string | null;
-  priority: number;
+  prefix: string;
+  chatId: string;
+  remark: string;
   enabled: boolean;
   createdAt: number;
   updatedAt: number;
@@ -82,7 +75,6 @@ export interface TelegramRule {
 
 export interface AppSettings {
   tgEnabled: boolean;
-  tgDefaultAction: RuleAction;
   tgTemplate: string;
   retentionDays: number;
 }

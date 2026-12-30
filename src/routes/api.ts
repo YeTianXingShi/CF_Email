@@ -1,16 +1,12 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import type {
-  Env,
-  RuleAction,
-  RuleMatchField,
-  RuleMatchType,
-} from "../types";
+import type { Env } from "../types";
 import {
   extractApiToken,
   timingSafeEqualString,
 } from "../auth/security";
 import {
+  DuplicatePrefixError,
   createTelegramRule,
   deleteExpiredMessages,
   deleteMessageById,
@@ -26,10 +22,30 @@ import {
   updateSettings,
   updateTelegramRule,
 } from "../db/repository";
+import { sendTelegramChunks } from "../telegram/notifier";
+import {
+  buildPrivateChatIdReply,
+  getTelegramWebhookInfo,
+  registerTelegramWebhook,
+  resolveWebhookSecret,
+  type TelegramUpdate,
+} from "../telegram/webhook";
 
-const VALID_ACTIONS: RuleAction[] = ["allow", "mute"];
-const VALID_FIELDS: RuleMatchField[] = ["recipient", "sender", "subject", "body", "any"];
-const VALID_TYPES: RuleMatchType[] = ["exact", "contains", "suffix", "regex"];
+function validatePrefix(prefix: string): string | null {
+  if (!prefix) return "prefix is required";
+  if (prefix.includes("@") || /\s/.test(prefix)) {
+    return "prefix must not contain '@' or whitespace";
+  }
+  return null;
+}
+
+function validateChatId(chatId: string): string | null {
+  if (!chatId) return "chatId is required";
+  if (!/^-?\d+$/.test(chatId)) {
+    return "chatId must be a valid numeric Telegram ID";
+  }
+  return null;
+}
 
 function parseDefaultRetentionDays(env: Env): number {
   const parsed = Number.parseInt(env.DEFAULT_RETENTION_DAYS || "7", 10);
@@ -75,6 +91,38 @@ export function createApiApp(): Hono<{ Bindings: Env }> {
     const msg = await getMessageById(c.env.DB, id);
     if (!msg) return c.json({ error: "Not found" }, 404);
     return c.json(msg);
+  });
+
+  // Telegram Bot Webhook (verified via X-Telegram-Bot-Api-Secret-Token)
+  app.post("/api/telegram/webhook", async (c) => {
+    const botToken = (c.env.TG_BOT_TOKEN || "").trim();
+    if (!botToken) {
+      return c.json({ error: "TG_BOT_TOKEN is not configured" }, 503);
+    }
+
+    const expectedSecret = await resolveWebhookSecret(botToken, c.env.TG_WEBHOOK_SECRET);
+    const suppliedSecret = (c.req.header("x-telegram-bot-api-secret-token") || "").trim();
+    if (!suppliedSecret || !(await timingSafeEqualString(suppliedSecret, expectedSecret))) {
+      return c.json({ error: "Unauthorized" }, 401);
+    }
+
+    const update = (await c.req.json().catch(() => ({}))) as TelegramUpdate;
+    const reply = buildPrivateChatIdReply(update);
+    if (reply) {
+      try {
+        await sendTelegramChunks(botToken, reply.chatId, [reply.text]);
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            event: "telegram_webhook_reply_error",
+            chatId: reply.chatId,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        );
+      }
+    }
+
+    return c.json({ ok: true });
   });
 
   // Auth middleware for all /api/v1/* routes (API_TOKEN only)
@@ -212,10 +260,6 @@ export function createApiApp(): Hono<{ Bindings: Env }> {
       c.env.DB,
       {
         tgEnabled: typeof body.tgEnabled === "boolean" ? body.tgEnabled : undefined,
-        tgDefaultAction:
-          body.tgDefaultAction === "allow" || body.tgDefaultAction === "mute"
-            ? body.tgDefaultAction
-            : undefined,
         tgTemplate: typeof body.tgTemplate === "string" ? body.tgTemplate : undefined,
         retentionDays: typeof body.retentionDays === "number" ? body.retentionDays : undefined,
       },
@@ -224,7 +268,7 @@ export function createApiApp(): Hono<{ Bindings: Env }> {
     return c.json(updated);
   });
 
-  // Telegram Rules CRUD
+  // Telegram Prefix Rules CRUD
   app.get("/api/v1/rules", async (c) => {
     const rules = await listTelegramRules(c.env.DB);
     return c.json({ rules });
@@ -232,81 +276,112 @@ export function createApiApp(): Hono<{ Bindings: Env }> {
 
   app.post("/api/v1/rules", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-    const name = String(body.name || "").trim();
-    const action = body.action as RuleAction;
-    const matchField = body.matchField as RuleMatchField;
-    const matchType = body.matchType as RuleMatchType;
-    const pattern = String(body.pattern || "").trim();
+    const prefix = String(body.prefix ?? "").trim().toLowerCase();
+    const chatId = String(body.chatId ?? "").trim();
+    const remark = typeof body.remark === "string" ? body.remark.trim() : "";
 
-    if (!name || !pattern) {
-      return c.json({ error: "name and pattern are required" }, 400);
-    }
-    if (!VALID_ACTIONS.includes(action)) {
-      return c.json({ error: "Invalid action" }, 400);
-    }
-    if (!VALID_FIELDS.includes(matchField)) {
-      return c.json({ error: "Invalid matchField" }, 400);
-    }
-    if (!VALID_TYPES.includes(matchType)) {
-      return c.json({ error: "Invalid matchType" }, 400);
-    }
-    if (matchType === "regex") {
-      try {
-        new RegExp(pattern, "i");
-      } catch {
-        return c.json({ error: "Invalid regular expression pattern" }, 400);
+    const prefixErr = validatePrefix(prefix);
+    if (prefixErr) return c.json({ error: prefixErr }, 400);
+
+    const chatIdErr = validateChatId(chatId);
+    if (chatIdErr) return c.json({ error: chatIdErr }, 400);
+
+    try {
+      const rule = await createTelegramRule(c.env.DB, {
+        prefix,
+        chatId,
+        remark,
+        enabled: typeof body.enabled === "boolean" ? body.enabled : true,
+      });
+      return c.json(rule, 201);
+    } catch (err) {
+      if (err instanceof DuplicatePrefixError) {
+        return c.json({ error: err.message }, 409);
       }
+      throw err;
     }
-
-    const rule = await createTelegramRule(c.env.DB, {
-      name,
-      action,
-      matchField,
-      matchType,
-      pattern,
-      template: typeof body.template === "string" ? body.template : null,
-      priority: typeof body.priority === "number" ? body.priority : 100,
-      enabled: typeof body.enabled === "boolean" ? body.enabled : true,
-    });
-    return c.json(rule, 201);
   });
 
   app.patch("/api/v1/rules/:id", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-    if (body.action !== undefined && !VALID_ACTIONS.includes(body.action as RuleAction)) {
-      return c.json({ error: "Invalid action" }, 400);
+    let prefix: string | undefined;
+    let chatId: string | undefined;
+
+    if (body.prefix !== undefined) {
+      prefix = String(body.prefix ?? "").trim().toLowerCase();
+      const prefixErr = validatePrefix(prefix);
+      if (prefixErr) return c.json({ error: prefixErr }, 400);
     }
-    if (body.matchField !== undefined && !VALID_FIELDS.includes(body.matchField as RuleMatchField)) {
-      return c.json({ error: "Invalid matchField" }, 400);
-    }
-    if (body.matchType !== undefined && !VALID_TYPES.includes(body.matchType as RuleMatchType)) {
-      return c.json({ error: "Invalid matchType" }, 400);
+    if (body.chatId !== undefined) {
+      chatId = String(body.chatId ?? "").trim();
+      const chatIdErr = validateChatId(chatId);
+      if (chatIdErr) return c.json({ error: chatIdErr }, 400);
     }
 
-    const updated = await updateTelegramRule(c.env.DB, c.req.param("id"), {
-      name: typeof body.name === "string" ? body.name : undefined,
-      action: body.action as RuleAction | undefined,
-      matchField: body.matchField as RuleMatchField | undefined,
-      matchType: body.matchType as RuleMatchType | undefined,
-      pattern: typeof body.pattern === "string" ? body.pattern : undefined,
-      template:
-        body.template === null
-          ? null
-          : typeof body.template === "string"
-            ? body.template
-            : undefined,
-      priority: typeof body.priority === "number" ? body.priority : undefined,
-      enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
-    });
+    try {
+      const updated = await updateTelegramRule(c.env.DB, c.req.param("id"), {
+        prefix,
+        chatId,
+        remark: typeof body.remark === "string" ? body.remark : undefined,
+        enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+      });
 
-    if (!updated) return c.json({ error: "Rule not found" }, 404);
-    return c.json(updated);
+      if (!updated) return c.json({ error: "Rule not found" }, 404);
+      return c.json(updated);
+    } catch (err) {
+      if (err instanceof DuplicatePrefixError) {
+        return c.json({ error: err.message }, 409);
+      }
+      throw err;
+    }
   });
 
   app.delete("/api/v1/rules/:id", async (c) => {
     const deleted = await deleteTelegramRule(c.env.DB, c.req.param("id"));
     if (!deleted) return c.json({ error: "Rule not found" }, 404);
     return c.json({ ok: true });
+  });
+
+  // Telegram Webhook management
+  app.get("/api/v1/telegram/webhook", async (c) => {
+    const botToken = (c.env.TG_BOT_TOKEN || "").trim();
+    if (!botToken) {
+      return c.json({ error: "TG_BOT_TOKEN is not configured" }, 503);
+    }
+    try {
+      const info = await getTelegramWebhookInfo(botToken);
+      return c.json({ ok: true, webhook: info.result });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : String(err) },
+        502
+      );
+    }
+  });
+
+  app.post("/api/v1/telegram/webhook", async (c) => {
+    const botToken = (c.env.TG_BOT_TOKEN || "").trim();
+    if (!botToken) {
+      return c.json({ error: "TG_BOT_TOKEN is not configured" }, 503);
+    }
+
+    const baseUrl = (c.env.APP_URL || new URL(c.req.url).origin).trim().replace(/\/+$/, "");
+    const webhookUrl = `${baseUrl}/api/telegram/webhook`;
+    const secretToken = await resolveWebhookSecret(botToken, c.env.TG_WEBHOOK_SECRET);
+
+    try {
+      const res = await registerTelegramWebhook(botToken, webhookUrl, secretToken);
+      return c.json({
+        ok: true,
+        webhookUrl,
+        description: res.description || "Webhook was set",
+      });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : String(err) },
+        502
+      );
+    }
   });
 
   return app;

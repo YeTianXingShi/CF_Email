@@ -7,7 +7,7 @@ import {
   listTelegramRules,
   saveMessage,
 } from "./db/repository";
-import { evaluateTelegramRules } from "./telegram/rules";
+import { resolveTelegramDispatch } from "./telegram/rules";
 import { buildTelegramMessages, sendTelegramChunks } from "./telegram/notifier";
 
 const apiApp = createApiApp();
@@ -71,9 +71,10 @@ export default {
       })
     );
 
-    // Evaluate Telegram rules and notify
-    if (!env.TG_BOT_TOKEN || !env.TG_CHAT_ID) {
-      console.log(JSON.stringify({ event: "telegram_skipped", reason: "missing_config", id: parsed.id }));
+    // Resolve Telegram prefix rules and notify targets
+    const botToken = (env.TG_BOT_TOKEN || "").trim();
+    if (!botToken) {
+      console.log(JSON.stringify({ event: "telegram_skipped", reason: "missing_bot_token", id: parsed.id }));
       return;
     }
 
@@ -83,29 +84,52 @@ export default {
         listTelegramRules(env.DB),
       ]);
 
-      const evaluation = evaluateTelegramRules(parsed, settings, rules);
-      if (!evaluation.shouldSend) {
+      const plan = resolveTelegramDispatch(parsed, settings, rules, env.TG_CHAT_ID);
+      if (!plan.shouldSend) {
         console.log(
           JSON.stringify({
-            event: "telegram_muted",
+            event: "telegram_skipped",
             id: parsed.id,
-            reason: evaluation.reason,
+            reason: plan.reason,
           })
         );
         return;
       }
 
       const appUrl = (env.APP_URL || "https://mail.zhensnow.uk").trim();
-      const chunks = buildTelegramMessages(parsed, evaluation.template, appUrl);
-      await sendTelegramChunks(env.TG_BOT_TOKEN, env.TG_CHAT_ID, chunks);
-      console.log(
-        JSON.stringify({
-          event: "telegram_sent",
-          id: parsed.id,
-          chunks: chunks.length,
-          reason: evaluation.reason,
+      const chunks = buildTelegramMessages(parsed, plan.template, appUrl);
+
+      const results = await Promise.allSettled(
+        plan.chatIds.map(async (chatId) => {
+          await sendTelegramChunks(botToken, chatId, chunks);
+          return chatId;
         })
       );
+
+      for (let i = 0; i < results.length; i += 1) {
+        const res = results[i];
+        const chatId = plan.chatIds[i];
+        if (res.status === "fulfilled") {
+          console.log(
+            JSON.stringify({
+              event: "telegram_sent",
+              id: parsed.id,
+              chatId,
+              chunks: chunks.length,
+              reason: plan.reason,
+            })
+          );
+        } else {
+          console.error(
+            JSON.stringify({
+              event: "telegram_error",
+              id: parsed.id,
+              chatId,
+              error: res.reason instanceof Error ? res.reason.message : String(res.reason),
+            })
+          );
+        }
+      }
     } catch (error) {
       console.error(
         JSON.stringify({

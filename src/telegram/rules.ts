@@ -1,82 +1,85 @@
 import type { AppSettings, MailMessage, TelegramRule } from "../types";
 
-export interface RuleEvaluation {
+export interface TelegramDispatchPlan {
   shouldSend: boolean;
+  chatIds: string[];
   matchedRule: TelegramRule | null;
   template: string;
   reason: string;
 }
 
-function getFieldValue(msg: MailMessage, field: TelegramRule["matchField"]): string {
-  switch (field) {
-    case "recipient":
-      return msg.recipient;
-    case "sender":
-      return `${msg.senderName} ${msg.sender}`.trim();
-    case "subject":
-      return msg.subject;
-    case "body":
-      return msg.textBody;
-    case "any":
-      return [msg.recipient, msg.sender, msg.senderName, msg.subject, msg.textBody].join("\n");
-  }
+export function extractRecipientLocalPart(recipient: string): string {
+  const normalized = (recipient || "").trim().toLowerCase();
+  const atIndex = normalized.indexOf("@");
+  return atIndex >= 0 ? normalized.slice(0, atIndex) : normalized;
 }
 
-export function matchesRule(msg: MailMessage, rule: TelegramRule): boolean {
-  const rawValue = getFieldValue(msg, rule.matchField);
-  const value = rawValue.toLowerCase();
-  const pattern = rule.pattern.trim();
-  if (!pattern) return false;
+export function findMatchingPrefixRule(
+  recipient: string,
+  rules: TelegramRule[]
+): TelegramRule | null {
+  const localPart = extractRecipientLocalPart(recipient);
+  if (!localPart) return null;
 
-  switch (rule.matchType) {
-    case "exact":
-      return value === pattern.toLowerCase();
-    case "contains":
-      return value.includes(pattern.toLowerCase());
-    case "suffix":
-      return value.endsWith(pattern.toLowerCase());
-    case "regex":
-      try {
-        return new RegExp(pattern, "i").test(rawValue);
-      } catch {
-        return false;
-      }
+  const activeRules = [...rules]
+    .filter((r) => r.enabled && r.prefix.trim().length > 0 && r.chatId.trim().length > 0)
+    .sort((a, b) => b.prefix.trim().length - a.prefix.trim().length || a.createdAt - b.createdAt);
+
+  for (const rule of activeRules) {
+    if (localPart.startsWith(rule.prefix.trim().toLowerCase())) {
+      return rule;
+    }
   }
+
+  return null;
 }
 
-export function evaluateTelegramRules(
+export function resolveTelegramDispatch(
   msg: MailMessage,
   settings: AppSettings,
-  rules: TelegramRule[]
-): RuleEvaluation {
+  rules: TelegramRule[],
+  defaultChatId?: string
+): TelegramDispatchPlan {
   if (!settings.tgEnabled) {
     return {
       shouldSend: false,
+      chatIds: [],
       matchedRule: null,
       template: settings.tgTemplate,
       reason: "global_disabled",
     };
   }
 
-  const activeRules = [...rules]
-    .filter((r) => r.enabled)
-    .sort((a, b) => a.priority - b.priority || a.createdAt - b.createdAt);
+  const matchedRule = findMatchingPrefixRule(msg.recipient, rules);
+  const targetSet = new Set<string>();
 
-  for (const rule of activeRules) {
-    if (matchesRule(msg, rule)) {
-      return {
-        shouldSend: rule.action === "allow",
-        matchedRule: rule,
-        template: rule.template || settings.tgTemplate,
-        reason: `rule:${rule.name}`,
-      };
+  const cleanDefault = (defaultChatId || "").trim();
+  if (cleanDefault) {
+    targetSet.add(cleanDefault);
+  }
+  if (matchedRule) {
+    const cleanRuleChat = matchedRule.chatId.trim();
+    if (cleanRuleChat) {
+      targetSet.add(cleanRuleChat);
     }
   }
 
+  const chatIds = Array.from(targetSet);
+  if (chatIds.length === 0) {
+    return {
+      shouldSend: false,
+      chatIds: [],
+      matchedRule,
+      template: settings.tgTemplate,
+      reason: "no_target_chat",
+    };
+  }
+
   return {
-    shouldSend: settings.tgDefaultAction === "allow",
-    matchedRule: null,
+    shouldSend: true,
+    chatIds,
+    matchedRule,
     template: settings.tgTemplate,
-    reason: `default:${settings.tgDefaultAction}`,
+    reason: matchedRule ? `prefix:${matchedRule.prefix}` : "default_only",
   };
 }

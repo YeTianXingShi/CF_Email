@@ -195,35 +195,57 @@
 
 ---
 
-### 2.8 全局设置与 Telegram 推送规则
+### 2.8 全局设置与 Telegram 前缀推送规则
 
 - **读取设置**：`GET /api/v1/settings`
 - **更新设置**：`PATCH /api/v1/settings`
   ```json
   {
     "tgEnabled": true,
-    "tgDefaultAction": "allow",
     "retentionDays": 7
   }
   ```
+
+**前缀匹配与推送说明**：
+- 系统始终将所有邮件推送给默认管理员（`TG_CHAT_ID`，默认 `7456905752`）。
+- 若收件人邮箱 `@` 前的部分（忽略大小写）命中已启用的前缀规则，采用**最长前缀优先**原则取最精确的一条，额外再推送一份给该规则的 `chatId`（若与默认管理员相同则自动去重）。
+- 每个 `prefix` 全局唯一，重复创建或修改会返回 `409 Conflict`。
+
 - **规则列表**：`GET /api/v1/rules`
 - **新增规则**：`POST /api/v1/rules`
   ```json
   {
-    "name": "静音广告发件人",
-    "action": "mute",
-    "matchField": "sender",
-    "matchType": "contains",
-    "pattern": "newsletter@",
-    "priority": 10,
+    "prefix": "user1",
+    "chatId": "123456789",
+    "remark": "用户 A",
     "enabled": true
   }
   ```
-  - `action`：`allow` | `mute`
-  - `matchField`：`recipient` | `sender` | `subject` | `body` | `any`
-  - `matchType`：`exact` | `contains` | `suffix` | `regex`
-- **修改规则**：`PATCH /api/v1/rules/:id`
+  - `prefix`（必填）：收件人邮箱前缀关键字（自动转小写，不可包含 `@` 或空白字符）
+  - `chatId`（必填）：目标 Telegram 用户 ID（数字字符串）
+  - `remark`（可选）：备注说明
+  - `enabled`（可选，默认 `true`）：是否启用
+- **修改规则**：`PATCH /api/v1/rules/:id`（支持更新 `prefix`、`chatId`、`remark`、`enabled`）
 - **删除规则**：`DELETE /api/v1/rules/:id`
+
+---
+
+### 2.9 Telegram 机器人查 ID（Webhook）
+
+用户直接私聊机器人发送 `/start`、`/id` 或任意消息，机器人会自动回复其 Telegram `chat_id`（点击即可复制）；群聊与频道消息会被自动忽略。
+
+- **一键注册 Webhook**：`POST /api/v1/telegram/webhook`
+  - 自动调用 Telegram `setWebhook`，绑定到 `${APP_URL}/api/telegram/webhook` 并配置 `X-Telegram-Bot-Api-Secret-Token` 校验（优先使用可选环境变量 `TG_WEBHOOK_SECRET`，未配置时自动基于 `TG_BOT_TOKEN` 派生）。
+  - 响应示例 (`200 OK`)：
+    ```json
+    {
+      "ok": true,
+      "webhookUrl": "https://mail.zhensnow.uk/api/telegram/webhook",
+      "description": "Webhook was set"
+    }
+    ```
+- **查看 Webhook 状态**：`GET /api/v1/telegram/webhook`
+- **Webhook 回调入口**（供 Telegram 服务器调用，免 `API_TOKEN`，使用 Secret Token 校验）：`POST /api/telegram/webhook`
 
 ---
 
@@ -322,7 +344,9 @@ async function waitForOtp(to: string, sinceMs = Date.now(), maxWaitSec = 60) {
 | 状态码 | 含义 |
 | --- | --- |
 | `200` / `201` | 请求成功 |
-| `400` | 请求参数缺失或格式非法（如无效正则表达式） |
-| `401` | 未提供有效 `API_TOKEN` |
+| `400` | 请求参数缺失或格式非法（如无效 `prefix` 或 `chatId`） |
+| `401` | 未提供有效 `API_TOKEN`（或 Webhook Secret Token 校验失败） |
 | `404` | 邮件或规则 ID 不存在 |
-| `503` | Worker 尚未配置 `API_TOKEN` |
+| `409` | 前缀规则已存在（`prefix` 唯一冲突） |
+| `502` | 调用 Telegram Bot API 失败 |
+| `503` | Worker 尚未配置 `API_TOKEN` 或 `TG_BOT_TOKEN` |

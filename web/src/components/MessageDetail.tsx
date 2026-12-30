@@ -1,23 +1,20 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
-  ArrowLeft,
   Check,
   Code2,
   Copy,
   FileText,
   KeyRound,
-  MailOpen,
+  Moon,
   Paperclip,
-  Trash2,
+  Sun,
 } from "lucide-react";
 import type { MailMessage } from "../../../src/types";
 
 interface MessageDetailProps {
-  message: MailMessage | null;
-  loading: boolean;
-  onBack?: () => void;
-  onToggleRead: (msg: MailMessage) => void;
-  onDelete: (msg: MailMessage) => void;
+  message: MailMessage;
+  dark: boolean;
+  onToggleTheme: () => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -26,40 +23,19 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function MessageDetail({
-  message,
-  loading,
-  onBack,
-  onToggleRead,
-  onDelete,
-}: MessageDetailProps) {
+export function MessageDetail({ message, dark, onToggleTheme }: MessageDetailProps) {
   const [viewMode, setViewMode] = useState<"html" | "text">("html");
   const [copiedOtp, setCopiedOtp] = useState(false);
 
-  if (loading) {
-    return (
-      <div className="flex-1 flex items-center justify-center text-sm text-slate-400">
-        正在加载邮件内容...
-      </div>
-    );
-  }
-
-  if (!message) {
-    return (
-      <div className="flex-1 flex flex-col items-center justify-center text-slate-400 p-8 text-center">
-        <MailOpen className="w-10 h-10 mb-3 opacity-30" />
-        <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
-          选择一封邮件查看详情
-        </p>
-        <p className="text-xs mt-1">支持自动识别验证码、安全 HTML 预览与一键清理</p>
-      </div>
-    );
-  }
+  useEffect(() => {
+    setViewMode("html");
+    setCopiedOtp(false);
+  }, [message.id]);
 
   const showHtml = viewMode === "html" && Boolean(message.htmlBody);
 
   async function copyOtp() {
-    if (!message?.otpCode) return;
+    if (!message.otpCode) return;
     await navigator.clipboard.writeText(message.otpCode);
     setCopiedOtp(true);
     setTimeout(() => setCopiedOtp(false), 1800);
@@ -70,16 +46,6 @@ export function MessageDetail({
       {/* Toolbar */}
       <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
         <div className="flex items-center gap-2">
-          {onBack && (
-            <button
-              type="button"
-              onClick={onBack}
-              className="lg:hidden p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              title="返回列表"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </button>
-          )}
           {message.htmlBody && (
             <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 text-xs">
               <button
@@ -110,23 +76,14 @@ export function MessageDetail({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => onToggleRead(message)}
-            className="px-2.5 py-1.5 rounded-lg text-xs border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            {message.isRead ? "标为未读" : "标为已读"}
-          </button>
-          <button
-            type="button"
-            onClick={() => onDelete(message)}
-            className="p-1.5 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-            title="删除邮件"
-          >
-            <Trash2 className="w-4 h-4" />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          className="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          title="切换主题"
+        >
+          {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+        </button>
       </div>
 
       {/* Header & OTP */}

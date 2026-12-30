@@ -5,7 +5,6 @@ export interface Env {
   APP_URL: string;
   TG_CHAT_ID?: string;
   DEFAULT_RETENTION_DAYS?: string;
-  ADMIN_PASSWORD?: string;
   API_TOKEN?: string;
   TG_BOT_TOKEN?: string;
   ONLY_TO?: string;

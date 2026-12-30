@@ -8,7 +8,7 @@
 
 ## 1. 鉴权方式
 
-除 `/api/health` 外，所有 `/api/v1/*` 接口均需鉴权。外部程序请使用配置的 **`API_TOKEN`**（推荐 Header 方式）：
+除 `/api/health` 与公开只读详情接口 `/api/public/messages/:id` 外，所有 `/api/v1/*` 接口均需鉴权。外部程序请使用配置的 **`API_TOKEN`**（推荐 Header 方式）：
 
 1. **Bearer Header（推荐）**
    ```http
@@ -25,11 +25,12 @@
 
 ## 2. 接口明细
 
-### 2.1 健康检查（免鉴权）
+### 2.1 健康检查与公开只读详情（免鉴权）
 
-`GET /api/health`
+- `GET /api/health`
+- `GET /api/public/messages/:id` — 按随机 UUID 只读获取单封邮件详情（供 Telegram 跳转的 Web 详情页使用，不存在返回 `404`）
 
-**响应示例 (`200 OK`)**
+**`/api/health` 响应示例 (`200 OK`)**
 ```json
 {
   "ok": true,
@@ -322,6 +323,6 @@ async function waitForOtp(to: string, sinceMs = Date.now(), maxWaitSec = 60) {
 | --- | --- |
 | `200` / `201` | 请求成功 |
 | `400` | 请求参数缺失或格式非法（如无效正则表达式） |
-| `401` | 未提供有效 `API_TOKEN` 或会话 Cookie 已失效 |
+| `401` | 未提供有效 `API_TOKEN` |
 | `404` | 邮件或规则 ID 不存在 |
-| `503` | Worker 尚未配置鉴权密钥 |
+| `503` | Worker 尚未配置 `API_TOKEN` |

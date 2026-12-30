@@ -12,11 +12,18 @@ export function escapeTelegramHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
-function formatSender(msg: MailMessage): string {
+function formatRecipientHtml(msg: MailMessage): string {
+  if (!msg.recipient) return "（未知收件人）";
+  return `<code>${escapeTelegramHtml(msg.recipient)}</code>`;
+}
+
+function formatSenderHtml(msg: MailMessage): string {
   if (msg.senderName && msg.sender && msg.senderName.toLowerCase() !== msg.sender.toLowerCase()) {
-    return `${msg.senderName} <${msg.sender}>`;
+    return `<code>${escapeTelegramHtml(msg.senderName)}</code> &lt;<code>${escapeTelegramHtml(msg.sender)}</code>&gt;`;
   }
-  return msg.sender || msg.senderName || "（未知发件人）";
+  const single = msg.sender || msg.senderName;
+  if (!single) return "（未知发件人）";
+  return `<code>${escapeTelegramHtml(single)}</code>`;
 }
 
 function splitPlainBody(text: string, maxLen: number): string[] {
@@ -90,8 +97,8 @@ export function buildTelegramMessages(
         .replace(/\{\{otp_block\}\}/g, otpBlock)
         .replace(/\{\{otp\}\}/g, msg.otpCode ? `<code>${escapeTelegramHtml(msg.otpCode)}</code>` : "")
         .replace(/\{\{subject\}\}/g, escapeTelegramHtml(msg.subject || "（无主题）"))
-        .replace(/\{\{to\}\}/g, escapeTelegramHtml(msg.recipient || "（未知收件人）"))
-        .replace(/\{\{from\}\}/g, escapeTelegramHtml(formatSender(msg)))
+        .replace(/\{\{to\}\}/g, formatRecipientHtml(msg))
+        .replace(/\{\{from\}\}/g, formatSenderHtml(msg))
         .replace(/\{\{date\}\}/g, escapeTelegramHtml(msg.receivedAtIso))
         .replace(/\{\{attachments_line\}\}/g, attachmentsLine)
         .replace(/\{\{attachments\}\}/g, String(msg.attachments.length))

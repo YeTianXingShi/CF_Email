@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  createSessionToken,
-  timingSafeEqualString,
-  verifySessionToken,
-} from "../src/auth/security";
+import { extractApiToken, timingSafeEqualString } from "../src/auth/security";
 
 describe("security helpers", () => {
   it("compares strings in timing-safe manner", async () => {
@@ -12,10 +8,16 @@ describe("security helpers", () => {
     expect(await timingSafeEqualString("short", "much-longer-secret")).toBe(false);
   });
 
-  it("signs and verifies HMAC session tokens and rejects tampering", async () => {
-    const token = await createSessionToken("super-strong-password");
-    expect(await verifySessionToken(token, "super-strong-password")).toBe(true);
-    expect(await verifySessionToken(token, "wrong-password")).toBe(false);
-    expect(await verifySessionToken(`${token}x`, "super-strong-password")).toBe(false);
+  it("extracts API token from Bearer header or query parameter", () => {
+    const bearerReq = new Request("https://mail.zhensnow.uk/api/v1/messages", {
+      headers: { Authorization: "Bearer my-token-123" },
+    });
+    expect(extractApiToken(bearerReq, new URL(bearerReq.url))).toBe("my-token-123");
+
+    const queryReq = new Request("https://mail.zhensnow.uk/api/v1/messages?token=query-token-456");
+    expect(extractApiToken(queryReq, new URL(queryReq.url))).toBe("query-token-456");
+
+    const noTokenReq = new Request("https://mail.zhensnow.uk/api/v1/messages");
+    expect(extractApiToken(noTokenReq, new URL(noTokenReq.url))).toBe("");
   });
 });

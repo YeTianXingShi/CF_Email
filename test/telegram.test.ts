@@ -81,10 +81,12 @@ describe("evaluateTelegramRules", () => {
 });
 
 describe("buildTelegramMessages", () => {
-  it("highlights OTP code and includes Web detail deep link", () => {
+  it("highlights OTP code, makes recipient/sender click-to-copy, and includes Web detail deep link", () => {
     const chunks = buildTelegramMessages(sampleMsg, DEFAULT_TG_TEMPLATE, "https://mail.zhensnow.uk");
     expect(chunks).toHaveLength(1);
     expect(chunks[0]).toContain("<code>908172</code>");
+    expect(chunks[0]).toContain("<code>shop@zhensnow.uk</code>");
+    expect(chunks[0]).toContain("<code>Store Promo</code> &lt;<code>promo@store.example</code>&gt;");
     expect(chunks[0]).toContain("https://mail.zhensnow.uk/#msg/msg-abc-123");
     expect(chunks[0]).toContain("receipt.pdf");
   });

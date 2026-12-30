@@ -7,13 +7,8 @@ import type {
   RuleMatchType,
 } from "../types";
 import {
-  buildClearSessionCookie,
-  buildSessionCookie,
-  createSessionToken,
   extractApiToken,
-  getCookieValue,
   timingSafeEqualString,
-  verifySessionToken,
 } from "../auth/security";
 import {
   createTelegramRule,
@@ -39,10 +34,6 @@ const VALID_TYPES: RuleMatchType[] = ["exact", "contains", "suffix", "regex"];
 function parseDefaultRetentionDays(env: Env): number {
   const parsed = Number.parseInt(env.DEFAULT_RETENTION_DAYS || "7", 10);
   return Number.isFinite(parsed) && parsed >= 1 && parsed <= 365 ? parsed : 7;
-}
-
-function isSecureRequest(request: Request): boolean {
-  return new URL(request.url).protocol === "https:";
 }
 
 function parseBoolParam(val: string | undefined): boolean | undefined {
@@ -77,61 +68,26 @@ export function createApiApp(): Hono<{ Bindings: Env }> {
     });
   });
 
-  // Web UI Auth endpoints
-  app.get("/api/auth/me", async (c) => {
-    const adminPassword = (c.env.ADMIN_PASSWORD || "").trim();
-    if (!adminPassword) {
-      return c.json({ authenticated: false, configured: false, domain: c.env.EMAIL_DOMAIN });
-    }
-    const cookie = getCookieValue(c.req.raw);
-    const authenticated = await verifySessionToken(cookie, adminPassword);
-    return c.json({
-      authenticated,
-      configured: true,
-      domain: c.env.EMAIL_DOMAIN || "zhensnow.uk",
-    });
+  // Public read-only message detail endpoint (accessed via unguessable UUID link from Telegram)
+  app.get("/api/public/messages/:id", async (c) => {
+    const id = (c.req.param("id") || "").trim();
+    if (!id) return c.json({ error: "Not found" }, 404);
+    const msg = await getMessageById(c.env.DB, id);
+    if (!msg) return c.json({ error: "Not found" }, 404);
+    return c.json(msg);
   });
 
-  app.post("/api/auth/login", async (c) => {
-    const adminPassword = (c.env.ADMIN_PASSWORD || "").trim();
-    if (!adminPassword) {
-      return c.json({ error: "ADMIN_PASSWORD is not configured on Worker" }, 503);
-    }
-
-    const body = (await c.req.json().catch(() => ({}))) as { password?: string };
-    const supplied = String(body.password || "");
-    if (!supplied || !(await timingSafeEqualString(supplied, adminPassword))) {
-      return c.json({ error: "Invalid password" }, 401);
-    }
-
-    const token = await createSessionToken(adminPassword);
-    c.header("Set-Cookie", buildSessionCookie(token, isSecureRequest(c.req.raw)));
-    return c.json({ ok: true, domain: c.env.EMAIL_DOMAIN || "zhensnow.uk" });
-  });
-
-  app.post("/api/auth/logout", (c) => {
-    c.header("Set-Cookie", buildClearSessionCookie(isSecureRequest(c.req.raw)));
-    return c.json({ ok: true });
-  });
-
-  // Auth middleware for all /api/v1/* routes (accepts either API_TOKEN or Admin session cookie)
+  // Auth middleware for all /api/v1/* routes (API_TOKEN only)
   app.use("/api/v1/*", async (c, next) => {
     const apiToken = (c.env.API_TOKEN || "").trim();
-    const adminPassword = (c.env.ADMIN_PASSWORD || "").trim();
 
-    if (!apiToken && !adminPassword) {
-      return c.json({ error: "Authentication secrets are not configured" }, 503);
+    if (!apiToken) {
+      return c.json({ error: "API_TOKEN is not configured" }, 503);
     }
 
     const url = new URL(c.req.url);
     const suppliedToken = extractApiToken(c.req.raw, url);
-    if (suppliedToken && apiToken && (await timingSafeEqualString(suppliedToken, apiToken))) {
-      await next();
-      return;
-    }
-
-    const sessionCookie = getCookieValue(c.req.raw);
-    if (sessionCookie && adminPassword && (await verifySessionToken(sessionCookie, adminPassword))) {
+    if (suppliedToken && (await timingSafeEqualString(suppliedToken, apiToken))) {
       await next();
       return;
     }

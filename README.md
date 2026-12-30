@@ -26,6 +26,8 @@ npx wrangler secret put TG_BOT_TOKEN
 
 ## API 速查
 
+完整参数说明、响应示例以及 `curl` / Python / Node.js 自动化接码示例请见：[docs/API.md](./docs/API.md)。
+
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `GET` | `/api/v1/messages` | 查询邮件列表，支持 `to`, `from`, `q`, `unread`, `has_code`, `since`, `limit`, `offset` |
